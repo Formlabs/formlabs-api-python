@@ -23,6 +23,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import ModuleType
 from typing import Any
+from uuid import UUID
 
 import httpx
 
@@ -65,13 +66,46 @@ class PreFormApiError(FormlabsError):
     could be obtained for the server).
     ``status_code`` is the HTTP status, or ``None`` when the failure came
     from a polled async operation or from process startup.
+    ``operation_id`` is set only for ``SYNC_TIMEOUT``: the server stopped
+    waiting for a synchronous call but kept the work running as that
+    operation, which ``get_operation`` and ``cancel_operation`` take.
     """
 
-    def __init__(self, code: str, message: str, *, status_code: int | None = None):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        status_code: int | None = None,
+        operation_id: UUID | None = None,
+    ):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
         self.status_code = status_code
+        self.operation_id = operation_id
+
+    @classmethod
+    def _from_envelope(cls, parsed: Error, status_code: int) -> "PreFormApiError":
+        operation_id = parsed.error.operation_id
+        return cls(
+            parsed.error.code,
+            parsed.error.message,
+            status_code=status_code,
+            operation_id=None if isinstance(operation_id, Unset) else operation_id,
+        )
+
+
+class OperationTimeoutError(TimeoutError):
+    """A long-running PreForm operation outlived the call's ``timeout``.
+
+    The operation keeps running in PreForm. Pass ``operation_id`` to
+    ``cancel_operation`` to stop it, or to ``get_operation`` to check on it.
+    """
+
+    def __init__(self, operation_id: UUID, status: str, timeout: float | None):
+        super().__init__(f"operation {operation_id} still {status} after {timeout}s")
+        self.operation_id = operation_id
 
 
 @dataclass(frozen=True)
@@ -132,6 +166,9 @@ class AsyncPreFormApi(AsyncPreFormApiFacade):
     report whether the process has exited, and ``restart()`` replaces it
     with a new one while keeping the handle object bound.
 
+    A bound handle's ``version`` is the PreForm version of the server, and
+    ``api_version`` the PreForm API version it implements.
+
     Closing terminates the server process only when this handle started it
     (``owns_process``); a connected instance is never touched. A closed handle
     can be launched or connected again.
@@ -142,6 +179,7 @@ class AsyncPreFormApi(AsyncPreFormApiFacade):
         self.client: Client | None = None
         self.base_url: str | None = None
         self.version: str = ""
+        self.api_version: str = ""
         self._process: asyncio.subprocess.Process | None = None
         self._drain_task: asyncio.Task[None] | None = None
         self._launch_args: _LaunchArgs | None = None
@@ -334,7 +372,7 @@ class AsyncPreFormApi(AsyncPreFormApiFacade):
         )
         self._launch_args = args
         try:
-            self.version = await self._probe()
+            await self._probe()
         except BaseException:
             await self.aclose()
             raise
@@ -374,7 +412,7 @@ class AsyncPreFormApi(AsyncPreFormApiFacade):
             self._make_client(base_url, timeout), base_url=base_url, poll_interval=poll_interval
         )
         try:
-            self.version = await self._probe()
+            await self._probe()
         except (httpx.HTTPError, PreFormApiError, ValueError) as exc:
             await self.aclose()
             raise PreFormApiError(
@@ -445,11 +483,7 @@ class AsyncPreFormApi(AsyncPreFormApiFacade):
         response = await operation_module.asyncio_detailed(client=client, **kwargs)
         parsed = response.parsed
         if isinstance(parsed, Error):
-            raise PreFormApiError(
-                parsed.error.code,
-                parsed.error.message,
-                status_code=int(response.status_code),
-            )
+            raise PreFormApiError._from_envelope(parsed, int(response.status_code))
         return parsed
 
     async def run(
@@ -469,11 +503,12 @@ class AsyncPreFormApi(AsyncPreFormApiFacade):
         (``None`` uses the handle's :attr:`poll_interval`) until it finishes
         (``oneshot`` deletes the finished record server-side, so no cleanup
         call is needed). Returns the operation's ``result`` as a plain dict (``None``
-        when the endpoint's success response has no body). A ``FAILED``
-        operation raises ``PreFormApiError`` from the embedded error envelope;
-        an unrecognized future status is treated as still running. ``timeout``
-        bounds the polling, including an in-flight poll, raising
-        ``TimeoutError``. ``on_progress`` is called from the polling loop with
+        when the endpoint's success response has no body). A ``FAILED`` or
+        ``CANCELED`` operation raises ``PreFormApiError`` from the embedded error
+        envelope; an unrecognized future status is treated as still running.
+        ``timeout`` bounds the polling, including an in-flight poll, raising
+        ``OperationTimeoutError`` (a ``TimeoutError``) and leaving the operation
+        running in PreForm. ``on_progress`` is called from the polling loop with
         each increase of the operation's ``progress`` value; it should return
         quickly and not raise.
         """
@@ -498,20 +533,19 @@ class AsyncPreFormApi(AsyncPreFormApiFacade):
                 result = {} if isinstance(op.result, Unset) else op.result.additional_properties
                 if status == "SUCCEEDED":
                     return result or None
-                if status == "FAILED":
+                if status in ("FAILED", "CANCELED"):
+                    canceled = status == "CANCELED"
                     detail = result.get("error") or {}
                     raise PreFormApiError(
-                        detail.get("code", "UNKNOWN_FAILURE"),
-                        detail.get("message", "operation failed with no error detail"),
+                        detail.get("code", "OPERATION_CANCELED" if canceled else "UNKNOWN_FAILURE"),
+                        detail.get("message", f"operation {status.lower()} with no error detail"),
                     )
                 await asyncio.sleep(interval)
 
         try:
             return await asyncio.wait_for(poll(), timeout)
         except asyncio.TimeoutError:
-            raise TimeoutError(
-                f"operation {operation_id} still {status} after {timeout}s"
-            ) from None
+            raise OperationTimeoutError(operation_id, status, timeout) from None
 
     async def login(
         self,
@@ -561,11 +595,7 @@ class AsyncPreFormApi(AsyncPreFormApiFacade):
             return None
         parsed = response.parsed
         if isinstance(parsed, Error):
-            raise PreFormApiError(
-                parsed.error.code,
-                parsed.error.message,
-                status_code=int(response.status_code),
-            )
+            raise PreFormApiError._from_envelope(parsed, int(response.status_code))
         return parsed
 
     async def aclose(self) -> None:
@@ -593,6 +623,7 @@ class AsyncPreFormApi(AsyncPreFormApiFacade):
         client, self.client = self.client, None
         self.base_url = None
         self.version = ""
+        self.api_version = ""
         self._launch_args = None
         self._poll_interval = DEFAULT_POLL_INTERVAL
         if client is not None:
@@ -604,9 +635,10 @@ class AsyncPreFormApi(AsyncPreFormApiFacade):
     async def __aexit__(self, *exc_info: Any) -> None:
         await self.aclose()
 
-    async def _probe(self) -> str:
+    async def _probe(self) -> None:
         info = await self.call(_get_server_version)
-        return info.version
+        self.version = info.version
+        self.api_version = info.api_version
 
     @staticmethod
     def _make_client(base_url: str, timeout: float) -> Client:
@@ -698,6 +730,10 @@ class PreFormApi(SyncOwner, PreFormApiFacade):
     @property
     def version(self) -> str:
         return self._async.version
+
+    @property
+    def api_version(self) -> str:
+        return self._async.api_version
 
     @property
     def base_url(self) -> str | None:

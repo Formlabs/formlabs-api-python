@@ -29,6 +29,7 @@ from formlabs_preform_api.api.modifying_models import export_models as _export_m
 from formlabs_preform_api.api.modifying_models import fill_build_chamber as _fill_build_chamber
 from formlabs_preform_api.api.modifying_models import fill_build_platform as _fill_build_platform
 from formlabs_preform_api.api.modifying_models import get_model_body_counts as _get_model_body_counts
+from formlabs_preform_api.api.modifying_models import get_model_supports as _get_model_supports
 from formlabs_preform_api.api.modifying_models import hollow_models as _hollow_models
 from formlabs_preform_api.api.modifying_models import import_models as _import_models
 from formlabs_preform_api.api.modifying_models import label_models as _label_models
@@ -42,6 +43,7 @@ from formlabs_preform_api.api.modifying_models import send_models_to_scene as _s
 from formlabs_preform_api.api.modifying_models import split_model_bodies as _split_model_bodies
 from formlabs_preform_api.api.modifying_models import translate_models as _translate_models
 from formlabs_preform_api.api.modifying_models import update_models as _update_models
+from formlabs_preform_api.api.operations import cancel_operation as _cancel_operation
 from formlabs_preform_api.api.operations import delete_operations as _delete_operations
 from formlabs_preform_api.api.operations import get_operation as _get_operation
 from formlabs_preform_api.api.operations import list_operations as _list_operations
@@ -68,6 +70,7 @@ from formlabs_preform_api.api.scenes import render_scene as _render_scene
 from formlabs_preform_api.api.scenes import save_form_file as _save_form_file
 from formlabs_preform_api.api.scenes import update_scene as _update_scene
 from formlabs_preform_api.api.server_info import get_server_version as _get_server_version
+from formlabs_preform_api.api.user_interface import get_ui_selection as _get_ui_selection
 from formlabs_preform_api.models import (
     AutoLayoutMode,
     AutoLayoutRequest,
@@ -76,10 +79,12 @@ from formlabs_preform_api.models import (
     AutoPackRequest,
     AutoPackResponse,
     AutoSupportRequest,
+    AutoSupportResult,
     CageRequest,
     CageResult,
     CalculatePrintTimeBody,
     CalculatePrintTimeResponse200,
+    CancelOperationBody,
     CheckManifoldRequest,
     CreateSceneFpsFile,
     CreateSceneLayerThicknessMmType1,
@@ -109,11 +114,14 @@ from formlabs_preform_api.models import (
     FillBuildPlatformRequest,
     GetModelBodyCountRequest,
     GetModelBodyCountsResponse200,
+    GetModelSupportsRequest,
+    GetModelSupportsResponse200,
     GetOperationMode,
     GetSceneBody,
     GetSceneMetadataBody,
     GetSceneMetadataResponse200,
     GetServerVersionResponse200,
+    GetUiSelectionResponse200,
     HollowRequest,
     HollowResult,
     ImportModelRequest,
@@ -151,7 +159,6 @@ from formlabs_preform_api.models import (
     PrintSettingValidateRequest,
     PrintSettingValidateResponse,
     PrintSettingsListResponse,
-    RaftType,
     RegenerateSupportsRequest,
     RenderRequest,
     RenderViewType,
@@ -169,8 +176,10 @@ from formlabs_preform_api.models import (
     SendToSceneResult,
     SplitModelBodiesRequest,
     SplitModelBodiesResult,
+    SupportSettings,
     ThinWallDetectionRequest,
     TransformMatrix,
+    TransformedModels,
     TranslateMode,
     TranslateRequest,
     UpdateModelRequest,
@@ -324,6 +333,7 @@ class AsyncPreFormApiFacade:
         *,
         scene_id: UUID | str,
         model_ids: Sequence[UUID | str] | Unset = UNSET,
+        group_ids: Sequence[UUID | str] | Unset = UNSET,
         mode: AutoLayoutMode | Unset = UNSET,
         model_spacing_mm: float | Unset = 1.0,
         allow_overlapping_supports: bool | Unset = False,
@@ -341,22 +351,24 @@ class AsyncPreFormApiFacade:
         """Automatically arrange models on the build platform
 
         Args:
-            scene_id: The id of the scene containing the models.
-            model_ids: Ids of the models to lay out. Omitted or empty means every model in the scene.
+            scene_id: The id of the scene containing the models and groups.
+            model_ids: Ids of the models to lay out, each on its own. A model whose group is also in `group_ids` fails the request with `INPUT_ERROR`. If both `model_ids` and `group_ids` are omitted or empty, every model and group in the scene is laid out.
+            group_ids: Ids of the groups to lay out. Each is laid out as one piece, and its models keep their arrangement.
             mode: Which workspace's layout parameters to use for this call.
-            model_spacing_mm: Minimum gap to leave between models.
-            allow_overlapping_supports: Allow one model's supports to intersect another model or its supports.
-            lock_rotation: Only translate models and never rotate them, regardless of their individual lock.
+            model_spacing_mm: Minimum gap to leave between the models and groups being laid out. The gaps between a group's own models are not changed.
+            allow_overlapping_supports: Allow the supports of one model or group to intersect another model or group, or its supports.
+            lock_rotation: Only translate models and groups and never rotate them, regardless of their individual lock.
             custom_bounds: A custom rectangular region of the build platform to lay out within, in user XY coordinates. All four fields are required together.
-            seed: Random seed controlling the layout algorithm. Given the same models and settings, the same seed reproduces the same arrangement. Omitted means a random seed is used each call.
+            seed: Random seed controlling the layout algorithm. Given the same models, groups and settings, the same seed reproduces the same arrangement. Omitted means a random seed is used each call.
             layout_attempts: Number of independent layout attempts to try, keeping the best. Defaults to an algorithm-chosen value, or 200 when seed is set without an explicit value (to keep seeded results deterministic).
             iterations_per_attempt: Optimization iterations per attempt. Defaults to an algorithm-chosen value, or 25000 when seed is set without an explicit value (to keep seeded results deterministic).
-            on_layout_failure: What to do when the layout cannot fit every requested model.
-            max_ejections: Maximum number of models that may be ejected before the layout fails outright. Only valid with on_layout_failure: "EJECT_A_MODEL_AND_RETRY". Omitted means no cap.
+            on_layout_failure: What to do when the layout cannot fit every requested model and group.
+            max_ejections: Maximum number of models and groups that may be ejected before the layout fails outright, a group counting as one. Only valid with on_layout_failure: "EJECT_A_MODEL_AND_RETRY". Omitted means no cap.
         """
         body = AutoLayoutRequest(
             scene_id=scene_id,
             model_ids=model_ids,
+            group_ids=group_ids,
             mode=mode,
             model_spacing_mm=model_spacing_mm,
             allow_overlapping_supports=allow_overlapping_supports,
@@ -456,61 +468,31 @@ class AsyncPreFormApiFacade:
         *,
         scene_id: UUID | str,
         model_ids: Sequence[UUID | str] | Unset = UNSET,
-        density: float | Unset = UNSET,
-        slope_multiplier: float | Unset = UNSET,
-        touchpoint_size_mm: float | Unset = UNSET,
-        raft_thickness_mm: float | Unset = UNSET,
-        height_above_raft_mm: float | Unset = UNSET,
-        z_compression_correction_mm: float | Unset = UNSET,
-        early_layer_merge_mm: float | Unset = UNSET,
         only_minima: bool | Unset = False,
-        raft_type: RaftType | Unset = UNSET,
-        raft_label_enabled: bool | Unset = UNSET,
-        breakaway_structure_enabled: bool | Unset = UNSET,
-        internal_supports_enabled: bool | Unset = UNSET,
+        settings: SupportSettings | Unset = UNSET,
         poll_interval: float | None = None,
         timeout: float | None = None,
         on_progress: Callable[[float], None] | None = None,
-    ) -> ModifiedModelsWithFailures:
+    ) -> AutoSupportResult:
         """Generate supports for models
 
         Args:
             scene_id: The id of the scene containing the models.
             model_ids: Ids of the models to auto-support. Omitted or empty means every model in the scene.
-            density: Support touchpoint density.
-            slope_multiplier: Scales how aggressively steep overhangs are supported.
-            touchpoint_size_mm: Diameter of each support touchpoint.
-            raft_thickness_mm: Thickness of the raft under the supports.
-            height_above_raft_mm: Vertical gap left between the raft and the model.
-            z_compression_correction_mm: Raft thickness compensation applied for print compression.
-            early_layer_merge_mm: Height over which nearby touchpoints are merged into wider bases.
             only_minima: Generate only the touchpoints the model strictly needs to print (a faster, reduced-fidelity pass) instead of the full support structure.
-            raft_type: Which raft style to build under a model's supports.
-            raft_label_enabled: Engrave the model's name on its raft. The text is fixed when the supports are generated: renaming the model afterwards does not change it until the supports are regenerated. Pass `false` for a raft whose geometry does not depend on the model's name.
-            breakaway_structure_enabled: Use breakaway supports. Only accepted when the scene's material supports this option.
-            internal_supports_enabled: Generate internal supports for enclosed cavities.
+            settings: Support settings for `/v1/scene/model/auto-support/`. Every setting is optional; one left out takes the value of the scene's material.
         """
         body = AutoSupportRequest(
             scene_id=scene_id,
             model_ids=model_ids,
-            density=density,
-            slope_multiplier=slope_multiplier,
-            touchpoint_size_mm=touchpoint_size_mm,
-            raft_thickness_mm=raft_thickness_mm,
-            height_above_raft_mm=height_above_raft_mm,
-            z_compression_correction_mm=z_compression_correction_mm,
-            early_layer_merge_mm=early_layer_merge_mm,
             only_minima=only_minima,
-            raft_type=raft_type,
-            raft_label_enabled=raft_label_enabled,
-            breakaway_structure_enabled=breakaway_structure_enabled,
-            internal_supports_enabled=internal_supports_enabled,
+            settings=settings,
         )
         result = await self.run(
             _auto_support_models, poll_interval=poll_interval, timeout=timeout, on_progress=on_progress, body=body
         )
         if isinstance(result, dict):
-            return ModifiedModelsWithFailures.from_dict(result)
+            return AutoSupportResult.from_dict(result)
         return result
 
     async def cage_models(
@@ -797,6 +779,24 @@ class AsyncPreFormApiFacade:
         )
         return await self.call(_get_model_body_counts, body=body)
 
+    async def get_model_supports(
+        self: AsyncPreFormApi,
+        *,
+        scene_id: UUID | str,
+        model_ids: Sequence[UUID | str] | Unset = UNSET,
+    ) -> GetModelSupportsResponse200:
+        """Get model supports and their settings
+
+        Args:
+            scene_id: The id of the scene containing the models.
+            model_ids: Ids of the models to inspect. Omitted or empty means every model in the scene.
+        """
+        body = GetModelSupportsRequest(
+            scene_id=scene_id,
+            model_ids=model_ids,
+        )
+        return await self.call(_get_model_supports, body=body)
+
     async def hollow_models(
         self: AsyncPreFormApi,
         *,
@@ -889,6 +889,7 @@ class AsyncPreFormApiFacade:
         font_size_mm: float,
         depth_mm: float,
         model_ids: Sequence[UUID | str] | Unset = UNSET,
+        font: str | Unset = 'JetBrains Mono',
         application_mode: LabelApplicationMode | Unset = UNSET,
         poll_interval: float | None = None,
         timeout: float | None = None,
@@ -904,6 +905,7 @@ class AsyncPreFormApiFacade:
             font_size_mm: Label character height.
             depth_mm: Height above the surface (EMBOSS) or depth into it (ENGRAVE).
             model_ids: Ids of the models to label. Omitted or empty means every model in the scene.
+            font: Font family of the label, matched ignoring case. PreForm bundles JetBrains Mono, Proxima Nova, Pixter and Source Han Sans VF, so they are always available. Fonts installed on the machine running PreForm are also accepted if PreForm's label tool lists it. A font that isn't available is replaced by JetBrains Mono, with an entry in `warnings`. The .form file stores the font's name, so opening it on a machine doesn't have that font installed draws the label in another font.
             application_mode: How a label is applied to a model's surface.
         """
         body = LabelRequest(
@@ -914,6 +916,7 @@ class AsyncPreFormApiFacade:
             font_size_mm=font_size_mm,
             depth_mm=depth_mm,
             model_ids=model_ids,
+            font=font,
             application_mode=application_mode,
         )
         result = await self.run(
@@ -950,18 +953,21 @@ class AsyncPreFormApiFacade:
         scene_id: UUID | str,
         orientation: DirectionVectors | EulerAngles | TransformMatrix,
         model_ids: Sequence[UUID | str] | Unset = UNSET,
-    ) -> ModifiedModels:
+        group_ids: Sequence[UUID | str] | Unset = UNSET,
+    ) -> TransformedModels:
         """Orient models
 
         Args:
             scene_id: The id of the scene containing the models.
             orientation: A model orientation, given as exactly one of: Euler angles, a transform matrix, or a pair of direction vectors.
-            model_ids: Ids of the models to orient. Omitted or empty means every model in the scene.
+            model_ids: Ids of the models to orient. If both `model_ids` and `group_ids` are omitted or empty, every model and group in the scene is oriented.
+            group_ids: Ids of the groups to orient.
         """
         body = OrientRequest(
             scene_id=scene_id,
             orientation=orientation,
             model_ids=model_ids,
+            group_ids=group_ids,
         )
         return await self.call(_orient_models, body=body)
 
@@ -1052,18 +1058,21 @@ class AsyncPreFormApiFacade:
         scene_id: UUID | str,
         scale: float,
         model_ids: Sequence[UUID | str] | Unset = UNSET,
-    ) -> ModifiedModels:
+        group_ids: Sequence[UUID | str] | Unset = UNSET,
+    ) -> TransformedModels:
         """Scale models
 
         Args:
             scene_id: The id of the scene containing the models.
-            scale: The scale factor to apply. Replaces each model's current scale outright. It is not multiplied against the existing value.
-            model_ids: Ids of the models to scale. Omitted or empty means every model in the scene.
+            scale: The scale factor to apply. Replaces the current scale of each selected model or group outright. It is not multiplied against the existing value.
+            model_ids: Ids of the models to scale. If both `model_ids` and `group_ids` are omitted or empty, every model and group in the scene is scaled.
+            group_ids: Ids of the groups to scale.
         """
         body = ScaleRequest(
             scene_id=scene_id,
             scale=scale,
             model_ids=model_ids,
+            group_ids=group_ids,
         )
         return await self.call(_scale_models, body=body)
 
@@ -1112,20 +1121,23 @@ class AsyncPreFormApiFacade:
         scene_id: UUID | str,
         position: ScenePosition,
         model_ids: Sequence[UUID | str] | Unset = UNSET,
+        group_ids: Sequence[UUID | str] | Unset = UNSET,
         mode: TranslateMode | Unset = UNSET,
-    ) -> ModifiedModels:
+    ) -> TransformedModels:
         """Translate models
 
         Args:
             scene_id: The id of the scene containing the models.
             position: A position within a printer's build volume, in millimeters, in user coordinate space.
-            model_ids: Ids of the models to translate. Omitted or empty means every model in the scene.
+            model_ids: Ids of the models to translate. If both `model_ids` and `group_ids` are omitted or empty, every model and group in the scene is moved.
+            group_ids: Ids of the groups to translate.
             mode: How to interpret the `position` of a translate request.
         """
         body = TranslateRequest(
             scene_id=scene_id,
             position=position,
             model_ids=model_ids,
+            group_ids=group_ids,
             mode=mode,
         )
         return await self.call(_translate_models, body=body)
@@ -1156,6 +1168,21 @@ class AsyncPreFormApiFacade:
             lock=lock,
         )
         return await self.call(_update_models, body=body)
+
+    async def cancel_operation(
+        self: AsyncPreFormApi,
+        *,
+        operation_id: UUID | str,
+    ) -> OperationWithResult:
+        """Cancel an operation
+
+        Args:
+            operation_id: Id of the operation to cancel, as received in `operation_id` from the `202 Accepted` or `504 SYNC_TIMEOUT` response that started it.
+        """
+        body = CancelOperationBody(
+            operation_id=operation_id,
+        )
+        return await self.call(_cancel_operation, body=body)
 
     async def delete_operations(
         self: AsyncPreFormApi,
@@ -1647,8 +1674,8 @@ class AsyncPreFormApiFacade:
 
         Args:
             file: Path to write the .form file to.
-            scene_ids: Ids of the scenes to save, in order. A single id saves a single-build-volume .form file. More than one saves a multi-build-volume project file.
-            project_name: Name of the project inside the file, returned by `/v1/scene/open/`. Omitted means no name is stored.
+            scene_ids: Ids of the scenes to save, in order. The file has one build volume per id.
+            project_name: Name of the project inside the file, returned by `/v1/scene/open/`. When omitted, an unattached server writes an empty name, and an attached server writes the name of the file open in PreForm, or an empty name for an untitled project. `/v1/scene/open/` never changes this, so to keep an opened file's name, pass the `project_name` it returned.
         """
         body = SaveSceneRequest(
             file=_fspath(file),
@@ -1694,6 +1721,10 @@ class AsyncPreFormApiFacade:
     async def get_server_version(self: AsyncPreFormApi) -> GetServerVersionResponse200:
         """Get server version"""
         return await self.call(_get_server_version)
+
+    async def get_ui_selection(self: AsyncPreFormApi) -> GetUiSelectionResponse200:
+        """Get the selection in PreForm"""
+        return await self.call(_get_ui_selection)
 
 
 class PreFormApiFacade:
@@ -1763,6 +1794,7 @@ class PreFormApiFacade:
         *,
         scene_id: UUID | str,
         model_ids: Sequence[UUID | str] | Unset = UNSET,
+        group_ids: Sequence[UUID | str] | Unset = UNSET,
         mode: AutoLayoutMode | Unset = UNSET,
         model_spacing_mm: float | Unset = 1.0,
         allow_overlapping_supports: bool | Unset = False,
@@ -1780,20 +1812,21 @@ class PreFormApiFacade:
         """Automatically arrange models on the build platform
 
         Args:
-            scene_id: The id of the scene containing the models.
-            model_ids: Ids of the models to lay out. Omitted or empty means every model in the scene.
+            scene_id: The id of the scene containing the models and groups.
+            model_ids: Ids of the models to lay out, each on its own. A model whose group is also in `group_ids` fails the request with `INPUT_ERROR`. If both `model_ids` and `group_ids` are omitted or empty, every model and group in the scene is laid out.
+            group_ids: Ids of the groups to lay out. Each is laid out as one piece, and its models keep their arrangement.
             mode: Which workspace's layout parameters to use for this call.
-            model_spacing_mm: Minimum gap to leave between models.
-            allow_overlapping_supports: Allow one model's supports to intersect another model or its supports.
-            lock_rotation: Only translate models and never rotate them, regardless of their individual lock.
+            model_spacing_mm: Minimum gap to leave between the models and groups being laid out. The gaps between a group's own models are not changed.
+            allow_overlapping_supports: Allow the supports of one model or group to intersect another model or group, or its supports.
+            lock_rotation: Only translate models and groups and never rotate them, regardless of their individual lock.
             custom_bounds: A custom rectangular region of the build platform to lay out within, in user XY coordinates. All four fields are required together.
-            seed: Random seed controlling the layout algorithm. Given the same models and settings, the same seed reproduces the same arrangement. Omitted means a random seed is used each call.
+            seed: Random seed controlling the layout algorithm. Given the same models, groups and settings, the same seed reproduces the same arrangement. Omitted means a random seed is used each call.
             layout_attempts: Number of independent layout attempts to try, keeping the best. Defaults to an algorithm-chosen value, or 200 when seed is set without an explicit value (to keep seeded results deterministic).
             iterations_per_attempt: Optimization iterations per attempt. Defaults to an algorithm-chosen value, or 25000 when seed is set without an explicit value (to keep seeded results deterministic).
-            on_layout_failure: What to do when the layout cannot fit every requested model.
-            max_ejections: Maximum number of models that may be ejected before the layout fails outright. Only valid with on_layout_failure: "EJECT_A_MODEL_AND_RETRY". Omitted means no cap.
+            on_layout_failure: What to do when the layout cannot fit every requested model and group.
+            max_ejections: Maximum number of models and groups that may be ejected before the layout fails outright, a group counting as one. Only valid with on_layout_failure: "EJECT_A_MODEL_AND_RETRY". Omitted means no cap.
         """
-        return self._run_progress(self._async.auto_layout_models, on_progress, scene_id=scene_id, model_ids=model_ids, mode=mode, model_spacing_mm=model_spacing_mm, allow_overlapping_supports=allow_overlapping_supports, lock_rotation=lock_rotation, custom_bounds=custom_bounds, seed=seed, layout_attempts=layout_attempts, iterations_per_attempt=iterations_per_attempt, on_layout_failure=on_layout_failure, max_ejections=max_ejections, poll_interval=poll_interval, timeout=timeout)
+        return self._run_progress(self._async.auto_layout_models, on_progress, scene_id=scene_id, model_ids=model_ids, group_ids=group_ids, mode=mode, model_spacing_mm=model_spacing_mm, allow_overlapping_supports=allow_overlapping_supports, lock_rotation=lock_rotation, custom_bounds=custom_bounds, seed=seed, layout_attempts=layout_attempts, iterations_per_attempt=iterations_per_attempt, on_layout_failure=on_layout_failure, max_ejections=max_ejections, poll_interval=poll_interval, timeout=timeout)
 
     def auto_orient_models(
         self: PreFormApi,
@@ -1848,41 +1881,21 @@ class PreFormApiFacade:
         *,
         scene_id: UUID | str,
         model_ids: Sequence[UUID | str] | Unset = UNSET,
-        density: float | Unset = UNSET,
-        slope_multiplier: float | Unset = UNSET,
-        touchpoint_size_mm: float | Unset = UNSET,
-        raft_thickness_mm: float | Unset = UNSET,
-        height_above_raft_mm: float | Unset = UNSET,
-        z_compression_correction_mm: float | Unset = UNSET,
-        early_layer_merge_mm: float | Unset = UNSET,
         only_minima: bool | Unset = False,
-        raft_type: RaftType | Unset = UNSET,
-        raft_label_enabled: bool | Unset = UNSET,
-        breakaway_structure_enabled: bool | Unset = UNSET,
-        internal_supports_enabled: bool | Unset = UNSET,
+        settings: SupportSettings | Unset = UNSET,
         poll_interval: float | None = None,
         timeout: float | None = None,
         on_progress: Callable[[float], None] | None = None,
-    ) -> ModifiedModelsWithFailures:
+    ) -> AutoSupportResult:
         """Generate supports for models
 
         Args:
             scene_id: The id of the scene containing the models.
             model_ids: Ids of the models to auto-support. Omitted or empty means every model in the scene.
-            density: Support touchpoint density.
-            slope_multiplier: Scales how aggressively steep overhangs are supported.
-            touchpoint_size_mm: Diameter of each support touchpoint.
-            raft_thickness_mm: Thickness of the raft under the supports.
-            height_above_raft_mm: Vertical gap left between the raft and the model.
-            z_compression_correction_mm: Raft thickness compensation applied for print compression.
-            early_layer_merge_mm: Height over which nearby touchpoints are merged into wider bases.
             only_minima: Generate only the touchpoints the model strictly needs to print (a faster, reduced-fidelity pass) instead of the full support structure.
-            raft_type: Which raft style to build under a model's supports.
-            raft_label_enabled: Engrave the model's name on its raft. The text is fixed when the supports are generated: renaming the model afterwards does not change it until the supports are regenerated. Pass `false` for a raft whose geometry does not depend on the model's name.
-            breakaway_structure_enabled: Use breakaway supports. Only accepted when the scene's material supports this option.
-            internal_supports_enabled: Generate internal supports for enclosed cavities.
+            settings: Support settings for `/v1/scene/model/auto-support/`. Every setting is optional; one left out takes the value of the scene's material.
         """
-        return self._run_progress(self._async.auto_support_models, on_progress, scene_id=scene_id, model_ids=model_ids, density=density, slope_multiplier=slope_multiplier, touchpoint_size_mm=touchpoint_size_mm, raft_thickness_mm=raft_thickness_mm, height_above_raft_mm=height_above_raft_mm, z_compression_correction_mm=z_compression_correction_mm, early_layer_merge_mm=early_layer_merge_mm, only_minima=only_minima, raft_type=raft_type, raft_label_enabled=raft_label_enabled, breakaway_structure_enabled=breakaway_structure_enabled, internal_supports_enabled=internal_supports_enabled, poll_interval=poll_interval, timeout=timeout)
+        return self._run_progress(self._async.auto_support_models, on_progress, scene_id=scene_id, model_ids=model_ids, only_minima=only_minima, settings=settings, poll_interval=poll_interval, timeout=timeout)
 
     def cage_models(
         self: PreFormApi,
@@ -2081,6 +2094,20 @@ class PreFormApiFacade:
         """
         return self._run(self._async.get_model_body_counts(scene_id=scene_id, model_ids=model_ids))
 
+    def get_model_supports(
+        self: PreFormApi,
+        *,
+        scene_id: UUID | str,
+        model_ids: Sequence[UUID | str] | Unset = UNSET,
+    ) -> GetModelSupportsResponse200:
+        """Get model supports and their settings
+
+        Args:
+            scene_id: The id of the scene containing the models.
+            model_ids: Ids of the models to inspect. Omitted or empty means every model in the scene.
+        """
+        return self._run(self._async.get_model_supports(scene_id=scene_id, model_ids=model_ids))
+
     def hollow_models(
         self: PreFormApi,
         *,
@@ -2145,6 +2172,7 @@ class PreFormApiFacade:
         font_size_mm: float,
         depth_mm: float,
         model_ids: Sequence[UUID | str] | Unset = UNSET,
+        font: str | Unset = 'JetBrains Mono',
         application_mode: LabelApplicationMode | Unset = UNSET,
         poll_interval: float | None = None,
         timeout: float | None = None,
@@ -2160,9 +2188,10 @@ class PreFormApiFacade:
             font_size_mm: Label character height.
             depth_mm: Height above the surface (EMBOSS) or depth into it (ENGRAVE).
             model_ids: Ids of the models to label. Omitted or empty means every model in the scene.
+            font: Font family of the label, matched ignoring case. PreForm bundles JetBrains Mono, Proxima Nova, Pixter and Source Han Sans VF, so they are always available. Fonts installed on the machine running PreForm are also accepted if PreForm's label tool lists it. A font that isn't available is replaced by JetBrains Mono, with an entry in `warnings`. The .form file stores the font's name, so opening it on a machine doesn't have that font installed draws the label in another font.
             application_mode: How a label is applied to a model's surface.
         """
-        return self._run_progress(self._async.label_models, on_progress, scene_id=scene_id, orientation=orientation, position=position, label=label, font_size_mm=font_size_mm, depth_mm=depth_mm, model_ids=model_ids, application_mode=application_mode, poll_interval=poll_interval, timeout=timeout)
+        return self._run_progress(self._async.label_models, on_progress, scene_id=scene_id, orientation=orientation, position=position, label=label, font_size_mm=font_size_mm, depth_mm=depth_mm, model_ids=model_ids, font=font, application_mode=application_mode, poll_interval=poll_interval, timeout=timeout)
 
     def list_models(
         self: PreFormApi,
@@ -2186,15 +2215,17 @@ class PreFormApiFacade:
         scene_id: UUID | str,
         orientation: DirectionVectors | EulerAngles | TransformMatrix,
         model_ids: Sequence[UUID | str] | Unset = UNSET,
-    ) -> ModifiedModels:
+        group_ids: Sequence[UUID | str] | Unset = UNSET,
+    ) -> TransformedModels:
         """Orient models
 
         Args:
             scene_id: The id of the scene containing the models.
             orientation: A model orientation, given as exactly one of: Euler angles, a transform matrix, or a pair of direction vectors.
-            model_ids: Ids of the models to orient. Omitted or empty means every model in the scene.
+            model_ids: Ids of the models to orient. If both `model_ids` and `group_ids` are omitted or empty, every model and group in the scene is oriented.
+            group_ids: Ids of the groups to orient.
         """
-        return self._run(self._async.orient_models(scene_id=scene_id, orientation=orientation, model_ids=model_ids))
+        return self._run(self._async.orient_models(scene_id=scene_id, orientation=orientation, model_ids=model_ids, group_ids=group_ids))
 
     def regenerate_supports(
         self: PreFormApi,
@@ -2255,15 +2286,17 @@ class PreFormApiFacade:
         scene_id: UUID | str,
         scale: float,
         model_ids: Sequence[UUID | str] | Unset = UNSET,
-    ) -> ModifiedModels:
+        group_ids: Sequence[UUID | str] | Unset = UNSET,
+    ) -> TransformedModels:
         """Scale models
 
         Args:
             scene_id: The id of the scene containing the models.
-            scale: The scale factor to apply. Replaces each model's current scale outright. It is not multiplied against the existing value.
-            model_ids: Ids of the models to scale. Omitted or empty means every model in the scene.
+            scale: The scale factor to apply. Replaces the current scale of each selected model or group outright. It is not multiplied against the existing value.
+            model_ids: Ids of the models to scale. If both `model_ids` and `group_ids` are omitted or empty, every model and group in the scene is scaled.
+            group_ids: Ids of the groups to scale.
         """
-        return self._run(self._async.scale_models(scene_id=scene_id, scale=scale, model_ids=model_ids))
+        return self._run(self._async.scale_models(scene_id=scene_id, scale=scale, model_ids=model_ids, group_ids=group_ids))
 
     def send_models_to_scene(
         self: PreFormApi,
@@ -2301,17 +2334,19 @@ class PreFormApiFacade:
         scene_id: UUID | str,
         position: ScenePosition,
         model_ids: Sequence[UUID | str] | Unset = UNSET,
+        group_ids: Sequence[UUID | str] | Unset = UNSET,
         mode: TranslateMode | Unset = UNSET,
-    ) -> ModifiedModels:
+    ) -> TransformedModels:
         """Translate models
 
         Args:
             scene_id: The id of the scene containing the models.
             position: A position within a printer's build volume, in millimeters, in user coordinate space.
-            model_ids: Ids of the models to translate. Omitted or empty means every model in the scene.
+            model_ids: Ids of the models to translate. If both `model_ids` and `group_ids` are omitted or empty, every model and group in the scene is moved.
+            group_ids: Ids of the groups to translate.
             mode: How to interpret the `position` of a translate request.
         """
-        return self._run(self._async.translate_models(scene_id=scene_id, position=position, model_ids=model_ids, mode=mode))
+        return self._run(self._async.translate_models(scene_id=scene_id, position=position, model_ids=model_ids, group_ids=group_ids, mode=mode))
 
     def update_models(
         self: PreFormApi,
@@ -2332,6 +2367,18 @@ class PreFormApiFacade:
             lock: Orientation and position constraints on a model, respected by automatic layout and packing operations.
         """
         return self._run(self._async.update_models(scene_id=scene_id, model_ids=model_ids, name=name, units=units, lock=lock))
+
+    def cancel_operation(
+        self: PreFormApi,
+        *,
+        operation_id: UUID | str,
+    ) -> OperationWithResult:
+        """Cancel an operation
+
+        Args:
+            operation_id: Id of the operation to cancel, as received in `operation_id` from the `202 Accepted` or `504 SYNC_TIMEOUT` response that started it.
+        """
+        return self._run(self._async.cancel_operation(operation_id=operation_id))
 
     def delete_operations(
         self: PreFormApi,
@@ -2689,8 +2736,8 @@ class PreFormApiFacade:
 
         Args:
             file: Path to write the .form file to.
-            scene_ids: Ids of the scenes to save, in order. A single id saves a single-build-volume .form file. More than one saves a multi-build-volume project file.
-            project_name: Name of the project inside the file, returned by `/v1/scene/open/`. Omitted means no name is stored.
+            scene_ids: Ids of the scenes to save, in order. The file has one build volume per id.
+            project_name: Name of the project inside the file, returned by `/v1/scene/open/`. When omitted, an unattached server writes an empty name, and an attached server writes the name of the file open in PreForm, or an empty name for an untitled project. `/v1/scene/open/` never changes this, so to keep an opened file's name, pass the `project_name` it returned.
         """
         return self._run_progress(self._async.save_form_file, on_progress, file=file, scene_ids=scene_ids, project_name=project_name, poll_interval=poll_interval, timeout=timeout)
 
@@ -2719,3 +2766,7 @@ class PreFormApiFacade:
     def get_server_version(self: PreFormApi) -> GetServerVersionResponse200:
         """Get server version"""
         return self._run(self._async.get_server_version())
+
+    def get_ui_selection(self: PreFormApi) -> GetUiSelectionResponse200:
+        """Get the selection in PreForm"""
+        return self._run(self._async.get_ui_selection())

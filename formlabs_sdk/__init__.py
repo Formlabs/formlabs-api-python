@@ -26,7 +26,7 @@ from .auth import (
 )
 from .client import AsyncFormlabsClient, FormlabsClient
 from .errors import FormlabsError
-from .preform_api import AsyncPreFormApi, PreFormApi, PreFormApiError
+from .preform_api import AsyncPreFormApi, OperationTimeoutError, PreFormApi, PreFormApiError
 
 __all__ = [
     "AsyncFormlabsClient",
@@ -35,6 +35,7 @@ __all__ = [
     "AsyncPreFormApi",
     "PreFormApi",
     "PreFormApiError",
+    "OperationTimeoutError",
     "DEFAULT_BASE_URL",
     "DEFAULT_REFRESH_SKEW",
     "DeveloperToken",
@@ -51,4 +52,4 @@ __all__ = [
     "UserToken",
 ]
 
-__version__ = "1.0.0-alpha.1"
+__version__ = "1.0.0-alpha.2"

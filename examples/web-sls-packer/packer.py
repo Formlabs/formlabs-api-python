@@ -133,6 +133,7 @@ class Packer:
         return {
             "height": max(m.bounding_box.max_corner.z for m in state.models),
             "density": usage.mass_packing_density,
+            "volume_density": usage.volume_packing_density,
             "print_time_s": (times.printing_time_s + times.preprint_time_s) if times else None,
             "cool_time_s": times.cool_to_removal_time_s if times else None,
             "powder_kg": usage.total_powder_kg, "sintered_kg": usage.total_sintered_powder_kg,
@@ -191,7 +192,7 @@ def run(job: Job, on_build: Callable[[Build], None],
                       round(result["height"], 1), round(result["density"], 4),
                       result["density"] >= job.min_density, result["print_time_s"],
                       result["cool_time_s"], round(result["powder_kg"], 3),
-                      round(result["sintered_kg"], 3))
+                      round(result["sintered_kg"], 3), round(result["volume_density"], 4))
         job.builds.append(build)
         job.save()
         on_build(build)

@@ -45,12 +45,13 @@ class Build:
     models: dict[str, int]                      # part filename to copies in this build
     carried: list[str]                          # offered to this build but not placed, so packed later
     height_mm: float
-    density: float
+    density: float                              # mass packing density
     released: bool                              # packed at least MIN_DENSITY
     print_time_s: float | None = None
     cool_time_s: float | None = None
     powder_kg: float | None = None
     sintered_kg: float | None = None
+    volume_density: float | None = None         # volume packing density
 
 
 @dataclass
